@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["request_id", "image_id", "target"],
+  "properties": {
+    "request_id": {"type": "string"},
+    "image_id": {"type": "string"},
+    "target": {"type": "string", "enum": ["red", "blue", "not-found", "uncertain"]}
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "robotics": {
+    "url": "https://github.com/google-deepmind/robotics-antigravity-plugin",
+    "commit": "0f640d8622c5d6335f068927d68a25958d0dda9a",
+    "version": "0.1.13",
+    "path": "plugins/robotics"
+  },
+  "so101": {
+    "url": "https://github.com/google-deepmind/mujoco_menagerie",
+    "commit": "eea4c7431b63da8278b0ff31638e0b0e941cec0e",
+    "path": "robotstudio_so101"
+  },
+  "mujoco": {
+    "url": "https://github.com/google-deepmind/mujoco",
+    "version": "3.17.0",
+    "skills": "doc/skills",
+    "tag": "3.17.0",
+    "tag_object": "800a109a4bdd02cb60404d565db4ae16fb04a53b"
+  }
+}

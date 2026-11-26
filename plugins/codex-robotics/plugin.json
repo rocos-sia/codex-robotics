@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "codex-robotics",
+  "version": "1.1.0",
+  "description": "Plan and verify robot manipulation in local MuJoCo simulations.",
+  "license": "Apache-2.0",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Codex Robotics",
+        "defaultPrompt": ["Run the MuJoCo SO-101 pick-and-place demo and show me the result."]
+      }
+    }
+  }
+}

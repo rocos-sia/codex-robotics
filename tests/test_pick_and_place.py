@@ -1,0 +1,67 @@
+"""Check the normal simulation entry points without a Codex login or desktop."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+import numpy as np
+
+DEMO = Path(__file__).resolve().parents[1] / "plugins/codex-robotics/examples/pick_and_place/demo.py"
+
+
+class PickAndPlaceTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = TemporaryDirectory()
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.workspace = Path(cls.temp.name)
+
+    def run_demo(self, *args, expected_exit=0):
+        result = subprocess.run(
+            [sys.executable, str(DEMO), *map(str, args)], cwd=self.workspace,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, expected_exit, result.stdout + result.stderr)
+        return result
+
+    def test_fixed_red_layouts(self):
+        for seed in range(10):
+            with self.subTest(seed=seed):
+                result = json.loads(self.run_demo("run", "--seed", seed, "--target", "red").stdout)
+                self.assertEqual(result["status"], "success")
+                self.assertGreater(result["lifted_height_m"], .04)
+                self.assertIn("bin_floor ↔ red_cube", result["observed_contacts"])
+                self.assertEqual(result["unexpected_contacts"], [])
+                run_dir = Path(result["run_dir"])
+                self.assertTrue((run_dir / "result.png").is_file())
+                with np.load(run_dir / "trajectory.npz", allow_pickle=False) as trajectory:
+                    self.assertGreater(len(trajectory["state"]), 10)
+                    self.assertEqual(float(trajectory["timestep"]), .04)
+
+    def test_session_answer_and_moved_barrier(self):
+        run_dir = Path(self.run_demo("capture", "--barrier-y", ".0125").stdout.strip())
+        self.run_demo("answer", run_dir, "--target", "red")
+        output = json.loads(self.run_demo("execute", run_dir).stdout)
+        self.assertEqual(output["vision_backend"], "codex-session")
+        self.assertEqual(output["status"], "success")
+        self.assertEqual(json.loads((run_dir / "request.json").read_text())["barrier_y_m"], .0125)
+
+    def test_reject_modified_observation(self):
+        run_dir = Path(self.run_demo("capture").stdout.strip())
+        self.run_demo("answer", run_dir, "--target", "red")
+        (run_dir / "observation.png").write_bytes(b"invalid image")
+        result = self.run_demo("execute", run_dir, expected_exit=2)
+        self.assertIn("capture a new observation", result.stderr)
+
+    def test_target_not_found(self):
+        run_dir = Path(self.run_demo("capture", "--query", "Which cube is green?").stdout.strip())
+        self.run_demo("answer", run_dir, "--target", "not-found")
+        result = self.run_demo("execute", run_dir, expected_exit=1)
+        self.assertIn("not-found", json.loads(result.stdout)["reason"])
+
+
+if __name__ == "__main__":
+    unittest.main()

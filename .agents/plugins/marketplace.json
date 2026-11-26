@@ -1,0 +1,7 @@
+{
+  "name": "codex-robotics-local",
+  "interface": {"displayName": "Codex Robotics"},
+  "plugins": [
+    {"name": "codex-robotics", "source": {"source": "local", "path": "./plugins/codex-robotics"}}
+  ]
+}
