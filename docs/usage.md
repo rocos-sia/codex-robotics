@@ -4,7 +4,7 @@
 
 在 Codex 中打开工作项目并开启新会话。安装步骤见 [README](../README.md)。项目可以是本仓库，也可以是已安装插件的其他本地目录。
 
-输入“用 Codex Robotics 运行 SO-101 示例。看相机画面，抓起红色方块放进盒子，开启实时 3D 预览并保存回放”。Codex 会准备依赖、查看截图并启动仿真。运行期间可以在弹出的窗口中旋转、缩放视角。窗口关闭时，仿真继续完成并保存结果。
+输入“用 Codex Robotics 运行 Franka Panda。让红方块移动 8 毫米，开启视觉伺服和实时 3D 预览，抓取并保存回放”。Codex 会准备依赖、查看截图并启动仿真。运行期间可以在弹出的窗口中旋转、缩放视角。窗口关闭时，仿真继续完成并保存结果。
 
 ## 在终端运行
 
@@ -16,9 +16,11 @@ PLUGIN="$PWD/plugins/codex-robotics"
 PY="$PWD/.venv/bin/python"
 DEMO="$PLUGIN/examples/pick_and_place/demo.py"
 
-"$PY" "$PLUGIN/scripts/doctor.py" --fetch-model
-"$PY" "$DEMO" run --target red --seed 0 --live --video
+"$PY" "$PLUGIN/scripts/doctor.py" --robot panda --fetch-model
+"$PY" "$DEMO" run --robot panda --target red --seed 0 --live --video
 ```
+
+`run` 和 `capture` 支持 `--robot panda` 和 `--robot so101`，默认使用 SO-101。`execute` 从观测文件读取已选机械臂。
 
 要在其他项目使用已安装的插件，把 `PLUGIN` 设为安装结果中显示的插件目录，再在目标项目中运行 `UV_PROJECT_ENVIRONMENT="$PWD/.venv" uv sync --project "$PLUGIN" --locked --extra video`。环境、模型缓存和输出写入目标项目。
 
@@ -43,8 +45,10 @@ RUN=$("$PY" "$DEMO" capture --seed 0 --query 'Which cube is red?')
 为 `run` 或 `execute` 加上 `--servo`，即可在下降过程中读腕部相机的新画面并纠偏。可以复用上一节的 `RUN`，也可以直接运行：
 
 ```sh
-"$PY" "$DEMO" run --target red --servo --target-shift-mm 8 --live --video
+"$PY" "$DEMO" run --robot panda --target red --servo --target-shift-mm 8 --live --video
 ```
+
+Panda 使用 MuJoCo Menagerie 的七轴机械臂和双指夹爪，场景按 Panda 的可达性布置，并在夹爪处加装模拟 RGB-D 相机。作为对照，也可以用同一命令的 `--robot so101` 跑 SO-101。
 
 此例在对准过程中沿工作台 Y 轴移动方块 8 毫米。视觉伺服每隔 80 毫秒仿真时间读取一帧模拟 RGB-D，以标定参数和顶面轮廓估计位置与朝向。方块有四重旋转对称，记录的偏航角以 90° 为周期，控制器按位置纠偏。连续丢失目标时停止对准，夹爪保持张开。
 

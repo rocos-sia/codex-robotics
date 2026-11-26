@@ -49,11 +49,20 @@ class PickAndPlaceTest(unittest.TestCase):
         self.assertEqual(output["status"], "success")
         self.assertEqual(json.loads((run_dir / "request.json").read_text())["barrier_y_m"], .0125)
 
-    def test_wrist_servo_tracks_displaced_target(self):
-        run_dir = Path(self.run_demo("capture").stdout.strip())
+    def test_so101_wrist_servo_tracks_displaced_target(self):
+        self.check_displaced_target("so101", 6)
+
+    def test_panda_wrist_servo_tracks_displaced_target(self):
+        self.check_displaced_target("panda", 9)
+
+    def check_displaced_target(self, robot, joint_count):
+        run_dir = Path(self.run_demo("capture", "--robot", robot).stdout.strip())
+        request = json.loads((run_dir / "request.json").read_text())
+        self.assertEqual(len(request["joint_positions"]), joint_count)
         self.run_demo("answer", run_dir, "--target", "red")
         result = json.loads(self.run_demo("execute", run_dir, "--servo",
                                           "--target-shift-mm", "8").stdout)
+        self.assertEqual(result["robot"], robot)
         self.assertTrue(result["inside_bin"])
         self.assertEqual(result["unexpected_contacts"], [])
         tracking = result["visual_servo"]

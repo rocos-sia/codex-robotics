@@ -16,5 +16,10 @@
     "skills": "doc/skills",
     "tag": "3.17.0",
     "tag_object": "800a109a4bdd02cb60404d565db4ae16fb04a53b"
+  },
+  "panda": {
+    "url": "https://github.com/google-deepmind/mujoco_menagerie",
+    "commit": "eea4c7431b63da8278b0ff31638e0b0e941cec0e",
+    "path": "franka_emika_panda"
   }
 }

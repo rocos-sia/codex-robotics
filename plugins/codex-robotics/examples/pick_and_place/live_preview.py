@@ -8,7 +8,7 @@ import mujoco
 
 
 @contextmanager
-def preview(model, backend):
+def preview(model, backend, *, interval, title):
     """Yield a per-frame callback; the controller retains ownership of its state."""
     if backend is None:
         yield None
@@ -22,7 +22,7 @@ def preview(model, backend):
         except ImportError as error:
             raise RuntimeError("Studio preview needs a Python environment with mujoco-studio installed") from error
 
-        config = viewer_protocol.ViewerConfig(title="Codex Robotics — SO-101", gfx="opengl_software")
+        config = viewer_protocol.ViewerConfig(title=f"Codex Robotics — {title}", gfx="opengl_software")
         with launch_native.launch(config) as handle:
             handle.set_model(model, data=display_data)
 
@@ -34,7 +34,7 @@ def preview(model, backend):
                 handle.sync()
                 return True
 
-            yield paced(update, model.opt.timestep * 8)
+            yield paced(update, interval)
     else:
         from mujoco import viewer
 
@@ -46,8 +46,8 @@ def preview(model, backend):
         ]
         try:
             with window.lock():
-                window.cam.lookat[:] = [.18, 0, .06]
-                window.cam.distance = .65
+                window.cam.lookat[:] = model.stat.center
+                window.cam.distance = model.stat.extent
                 window.cam.azimuth = 125
                 window.cam.elevation = -31
 
@@ -60,7 +60,7 @@ def preview(model, backend):
                 window.sync()
                 return True
 
-            yield paced(update, model.opt.timestep * 8)
+            yield paced(update, interval)
         finally:
             window.close()
             # The passive viewer closes asynchronously. Keep Python and its

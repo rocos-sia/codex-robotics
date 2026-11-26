@@ -1,4 +1,4 @@
-"""Replay a recorded SO-101 trajectory with the interactive MuJoCo viewer."""
+"""Replay a recorded grasp trajectory with the interactive MuJoCo viewer."""
 
 import argparse
 import os
@@ -27,7 +27,7 @@ def main():
     if frames.shape[1] != mujoco.mj_stateSize(model, state_type) or interval <= 0:
         parser.error("Trajectory does not match this model")
 
-    with preview(model, "mujoco") as emit:
+    with preview(model, "mujoco", interval=interval, title="Grasp replay") as emit:
         while True:
             for frame in frames:
                 if not emit(frame, state_type):

@@ -14,9 +14,11 @@ from model_assets import PLUGIN, ensure_model, model_path, model_ready
 
 
 def main() -> int:
+    actuator_counts = {"so101": 6, "panda": 8}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, default=Path.cwd())
     parser.add_argument("--fetch-model", action="store_true")
+    parser.add_argument("--robot", choices=actuator_counts, default="so101")
     args = parser.parse_args()
     os.environ.setdefault("MUJOCO_GL", "egl")
 
@@ -26,7 +28,7 @@ def main() -> int:
             path = link.split("#")[0]
             if path and "://" not in path and not (skill.parent / path).exists():
                 broken.append(str(skill.relative_to(PLUGIN)) + " -> " + path)
-    checks = {"python": sys.version.split()[0], "broken_skill_links": broken}
+    checks = {"robot": args.robot, "python": sys.version.split()[0], "broken_skill_links": broken}
     try:
         import cv2
         import mujoco
@@ -46,7 +48,7 @@ def main() -> int:
 
     try:
         workspace = args.workspace.resolve()
-        path = ensure_model(workspace) if args.fetch_model else model_path(workspace)
+        path = ensure_model(workspace, args.robot) if args.fetch_model else model_path(workspace, args.robot)
         checks["model"] = str(path) if model_ready(path) else "missing; rerun with --fetch-model"
         if model_ready(path):
             import mujoco
@@ -68,7 +70,7 @@ def main() -> int:
         "dependencies" in checks and importlib.util.find_spec("mujoco.studio") is not None
     )
     print(json.dumps(checks, ensure_ascii=False, indent=2))
-    return int(bool(broken or "render_error" in checks or checks.get("model_actuators") != 6))
+    return int(bool(broken or "render_error" in checks or checks.get("model_actuators") != actuator_counts[args.robot]))
 
 
 if __name__ == "__main__":
