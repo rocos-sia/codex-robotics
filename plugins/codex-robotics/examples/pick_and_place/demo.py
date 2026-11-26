@@ -1,17 +1,18 @@
 """Capture, run and replay a physical SO-101 pick-and-place simulation."""
 
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import sys
 from tempfile import NamedTemporaryFile
+from time import perf_counter
 from uuid import uuid4
 import xml.etree.ElementTree as ET
 
 os.environ.setdefault("MUJOCO_GL", "egl")
-import cv2
 import mujoco
 import numpy as np
 from PIL import Image
@@ -28,6 +29,7 @@ from live_preview import preview
 from model_assets import ensure_model
 from motion_planner import resample_waypoints_cosine
 from rgb_localization import ray_plane_contour_pose
+from wrist_vision import camera_calibration, color_mask, tabletop_cube_pose
 
 WIDTH, HEIGHT = 640, 480
 HOME = np.array([0, -.6, .5, .7, 0.])
@@ -36,6 +38,9 @@ OPEN, CLOSED = .45, -.07
 HOVER_Z, GRASP_Z, PLACE_Z = .066, .027, .043
 CUBE_HALF = .014
 TARGETS = ("red", "blue", "not-found", "uncertain")
+GRASP_OFFSET = np.array([0, .002, 0])
+SERVO_INTERVAL_S = .08
+WRIST_WIDTH, WRIST_HEIGHT = 320, 240
 
 
 def write_json(path, content):
@@ -94,11 +99,7 @@ def capture(workspace, seed, barrier_y, query):
     with mujoco.Renderer(model, height=HEIGHT, width=WIDTH) as renderer:
         Image.fromarray(render(renderer, model, data, "overhead")).save(run_dir / "observation.png")
     image_id = hashlib.sha256((run_dir / "observation.png").read_bytes()).hexdigest()
-    camera = model.camera("overhead")
-    focal = .5 * HEIGHT / np.tan(np.deg2rad(float(camera.fovy[0])) / 2)
-    transform = np.eye(4)
-    transform[:3, :3] = data.cam_xmat[camera.id].reshape(3, 3) @ np.diag([1, -1, -1])
-    transform[:3, 3] = data.cam_xpos[camera.id]
+    intrinsics, transform = camera_calibration(model, data, "overhead", WIDTH, HEIGHT)
     write_json(run_dir / "request.json", {
         "request_id": run_dir.name,
         "image_id": image_id,
@@ -112,7 +113,7 @@ def capture(workspace, seed, barrier_y, query):
         "simulation_time_s": data.time,
         "joint_positions": data.qpos[:6].tolist(),
         "camera": "overhead",
-        "intrinsics": [[focal, 0, WIDTH / 2], [0, focal, HEIGHT / 2], [0, 0, 1]],
+        "intrinsics": intrinsics.tolist(),
         "world_from_camera": transform.tolist(),
         "scene_sha256": hashlib.sha256((run_dir / "scene.xml").read_bytes()).hexdigest(),
     })
@@ -131,10 +132,7 @@ def pick_location(run_dir, request, target):
     if target not in ("red", "blue"):
         raise ValueError(f"Vision returned {target}; capture a new observation to retry")
     image = np.array(Image.open(run_dir / "observation.png").convert("RGB"))
-    rgb = cv2.cvtColor(image, cv2.COLOR_RGB2HSV)
-    hue, saturation, value = cv2.split(rgb)
-    color = (hue < 9) | (hue > 171) if target == "red" else (hue > 101) & (hue < 135)
-    mask = np.uint8(color & (saturation > 120) & (value > 100)) * 255
+    mask = color_mask(image, target).astype(np.uint8) * 255
     pose = ray_plane_contour_pose(mask, np.array(request["intrinsics"]),
                                   np.array(request["world_from_camera"]), 2 * CUBE_HALF)
     if pose is None:
@@ -152,6 +150,8 @@ class RobotSimulation:
         self.contacts = set()
         self.unexpected = set()
         self.frames = []
+        self.servo_trace = []
+        self.wrist_image = None
         self.phase = "initial"
         self.step_count = 0
         self.state_type = mujoco.mjtState.mjSTATE_INTEGRATION
@@ -187,10 +187,12 @@ class RobotSimulation:
             q = np.clip(q + np.clip(delta, -.15, .15), bounds[:, 0] + .005, bounds[:, 1] - .005)
         raise ValueError(f"IK has no solution for {np.round(center, 4).tolist()}")
 
-    def step(self, q, grip, steps):
+    def step(self, q, grip, steps, before_step=None):
         self.data.ctrl[:] = [*q, grip]
         bounds = self.model.jnt_range[:6]
         for _ in range(steps):
+            if before_step is not None:
+                before_step()
             mujoco.mj_step(self.model, self.data)
             self.step_count += 1
             if self.within_joint_limits:
@@ -244,11 +246,89 @@ class RobotSimulation:
             self.step(q, grip, 3)
         self.step(waypoints[-1], grip, 60)
 
-    def run(self, target, pickup):
+    def servo_pick(self, renderer, target, initial, shift_m):
+        self.phase = "visual-servo"
+        dt = self.model.opt.timestep
+        sample_steps = max(1, round(SERVO_INTERVAL_S / dt))
+        period = sample_steps * dt
+        start_time = self.data.time
+        last_shift = 0.0
+        missed = 0
+        cube_joint = self.model.body(self.target_geom).jntadr[0]
+        cube_y = self.model.jnt_qposadr[cube_joint] + 1
+
+        def perturb_scene():
+            # A simulation-only test stimulus; the controller only receives images.
+            nonlocal last_shift
+            progress = np.clip((self.data.time - start_time - .12) / .24, 0, 1)
+            displacement = shift_m * float(progress)
+            self.data.qpos[cube_y] += displacement - last_shift
+            last_shift = displacement
+
+        perturb = perturb_scene if shift_m else None
+        for _ in range(55):
+            began = perf_counter()
+            self.wrist_image = render(renderer, self.model, self.data, "wrist_cam")
+            renderer.enable_depth_rendering()
+            try:
+                depth = renderer.render()
+            finally:
+                renderer.disable_depth_rendering()
+            intrinsics, transform = camera_calibration(
+                self.model, self.data, "wrist_cam", WRIST_WIDTH, WRIST_HEIGHT
+            )
+            pose = tabletop_cube_pose(
+                self.wrist_image, depth, target, intrinsics, transform, 2 * CUBE_HALF
+            )
+            sample = {"time_s": float(self.data.time), "target_pose": pose}
+            self.servo_trace.append(sample)
+            q = self.data.ctrl[:5].copy()
+            if pose is None:
+                sample["processing_ms"] = (perf_counter() - began) * 1000
+                missed += 1
+                if missed >= 3:
+                    raise ValueError("Wrist camera lost the target; stopped before closing the gripper")
+                self.step(q, OPEN, sample_steps, perturb)
+                continue
+
+            missed = 0
+            axes = self.data.site_xmat[self.site].reshape(3, 3)
+            center = self.data.site_xpos[self.site] + axes[:, 2] * .001
+            goal = np.array([*pose["center_xyz_m"][:2], GRASP_Z]) + GRASP_OFFSET
+            xy_error = goal[:2] - center[:2]
+            error = float(np.linalg.norm(xy_error))
+            sample["gripper_xyz_m"] = center.tolist()
+            sample["xy_error_m"] = error
+            if error <= .0013 and abs(center[2] - GRASP_Z) <= .0012:
+                sample["processing_ms"] = (perf_counter() - began) * 1000
+                return goal, {
+                    "status": "converged",
+                    "camera": "wrist_cam",
+                    "sample_period_s": period,
+                    "frames": len(self.servo_trace),
+                    "initial_overhead_xy_m": initial[:2].tolist(),
+                    "final_target_pose": pose,
+                    "final_xy_error_m": error,
+                    "simulated_target_shift_y_m": shift_m,
+                }
+
+            correction = xy_error * .65
+            correction *= min(1., .0025 / max(float(np.linalg.norm(correction)), 1e-9))
+            waypoint = center.copy()
+            waypoint[:2] += correction
+            if error <= .003:
+                waypoint[2] = max(GRASP_Z, center[2] - .002)
+            requested = self.solve(waypoint, self.data.qpos[:5].copy())
+            q += np.clip(requested - q, -1.7 * period, 1.7 * period)
+            sample["processing_ms"] = (perf_counter() - began) * 1000
+            self.step(q, OPEN, sample_steps, perturb)
+        raise ValueError("Wrist visual servo exceeded its correction budget before grasping")
+
+    def run(self, target, pickup, renderer=None, shift_m=0.):
         self.target_geom = f"{target}_cube"
         cube = self.data.body(self.target_geom)
         # The asymmetric stock jaw needs a small calibrated lateral approach offset.
-        grasp_point = pickup + np.array([0, .002, 0])
+        grasp_point = pickup + GRASP_OFFSET
         start = grasp_point.copy()
         start[2] = HOVER_Z
         goal = self.data.body("bin").xpos.copy()
@@ -261,7 +341,13 @@ class RobotSimulation:
         self.data.qpos[:6] = [*q, OPEN]
         self.data.qvel[:] = 0
         self.step(q, OPEN, 80)
-        self.move("descend", start, grasp_point, OPEN)
+        servo = None
+        if renderer is None:
+            self.move("descend", start, grasp_point, OPEN)
+        else:
+            grasp_point, servo = self.servo_pick(renderer, target, pickup, shift_m)
+            start = grasp_point.copy()
+            start[2] = HOVER_Z
         self.phase = "close"
         self.step(self.data.ctrl[:5].copy(), CLOSED, 65)
         self.move("lift", grasp_point, start, CLOSED)
@@ -295,6 +381,7 @@ class RobotSimulation:
                    and self.within_joint_limits and not self.unexpected)
         return {
             "status": "success" if success else "failed",
+            **({"visual_servo": servo} if servo is not None else {}),
             "target": target,
             "grasped": grasped, "lifted_height_m": lifted_z,
             "inside_bin": inside, "released": released, "within_joint_limits": self.within_joint_limits,
@@ -328,7 +415,7 @@ def save_outputs(sim, run_dir, video):
                 writer.close()
 
 
-def execute(run_dir, video, live):
+def execute(run_dir, video, live, servo=False, shift_m=0.):
     request = read_json(run_dir / "request.json")
     answer = read_json(run_dir / "response.json")
     for key in ("request_id", "image_id"):
@@ -345,16 +432,40 @@ def execute(run_dir, video, live):
         result = {"status": "failed", "reason": str(error)}
         sim = RobotSimulation(model)
     else:
-        with preview(model, live) as emit:
+        with ExitStack() as resources:
+            renderer = None
+            if servo:
+                renderer = resources.enter_context(
+                    mujoco.Renderer(model, width=WRIST_WIDTH, height=WRIST_HEIGHT)
+                )
+            emit = resources.enter_context(preview(model, live))
             sim = RobotSimulation(model, emit)
             try:
-                result = sim.run(target, location)
+                result = sim.run(target, location, renderer, shift_m)
             except (ValueError, np.linalg.LinAlgError) as error:
                 result = {"status": "failed", "reason": str(error)}
+    if servo and sim.servo_trace:
+        result.setdefault("visual_servo", {
+            "status": "stopped",
+            "camera": "wrist_cam",
+            "frames": len(sim.servo_trace),
+        })
+        write_json(run_dir / "servo_trace.json", sim.servo_trace)
+        Image.fromarray(sim.wrist_image).save(run_dir / "servo_wrist.png")
     result.update({"vision_backend": answer["backend"], "run_dir": str(run_dir)})
     write_json(run_dir / "result.json", result)
     save_outputs(sim, run_dir, video)
     return result
+
+
+def execution_options(parser):
+    parser.add_argument("--video", action="store_true")
+    parser.add_argument("--live", nargs="?", const="mujoco", choices=("mujoco", "studio"),
+                        help="Open a realtime local 3D viewer while the controller runs")
+    parser.add_argument("--servo", action="store_true",
+                        help="Use fresh wrist RGB-D frames to align while descending")
+    parser.add_argument("--target-shift-mm", type=float, default=0.,
+                        help="Simulation test: slide the target along world Y during alignment")
 
 
 def main():
@@ -368,21 +479,22 @@ def main():
         cmd.add_argument("--query", default="Which cube is red?")
         if action == "run":
             cmd.add_argument("--target", choices=TARGETS[:2], default="red")
-            cmd.add_argument("--video", action="store_true")
-            cmd.add_argument("--live", nargs="?", const="mujoco", choices=("mujoco", "studio"),
-                             help="Open a realtime local 3D viewer while the controller runs")
+            execution_options(cmd)
     for action in ("answer", "vision", "execute"):
         cmd = actions.add_parser(action)
         cmd.add_argument("run_dir", type=Path)
         if action == "answer":
             cmd.add_argument("--target", choices=TARGETS, required=True)
         if action == "execute":
-            cmd.add_argument("--video", action="store_true")
-            cmd.add_argument("--live", nargs="?", const="mujoco", choices=("mujoco", "studio"),
-                             help="Open a realtime local 3D viewer while the controller runs")
+            execution_options(cmd)
         if action == "vision":
             cmd.add_argument("--timeout", type=float, default=90)
     args = parser.parse_args()
+    if args.action in ("run", "execute"):
+        if not -12 <= args.target_shift_mm <= 12:
+            parser.error("--target-shift-mm must be between -12 and 12")
+        if args.target_shift_mm and not args.servo:
+            parser.error("--target-shift-mm requires --servo")
     try:
         if args.action in ("capture", "run"):
             if not -.025 <= args.barrier_y <= .025:
@@ -404,7 +516,7 @@ def main():
             record_answer(run_dir, target, "codex-cli")
             print(target)
             return 0
-        result = execute(run_dir, args.video, args.live)
+        result = execute(run_dir, args.video, args.live, args.servo, args.target_shift_mm / 1000)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return int(result["status"] != "success")
     except (KeyError, OSError, ValueError, RuntimeError) as error:

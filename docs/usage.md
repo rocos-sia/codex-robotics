@@ -38,6 +38,18 @@ RUN=$("$PY" "$DEMO" capture --seed 0 --query 'Which cube is red?')
 
 使用 `--barrier-y 0.0125` 可改变挡板位置，单位为米。修改场景后重新执行 `capture` 或 `run`，让新配置与观测对应。
 
+## 用腕部相机边看边抓
+
+为 `run` 或 `execute` 加上 `--servo`，即可在下降过程中读腕部相机的新画面并纠偏。可以复用上一节的 `RUN`，也可以直接运行：
+
+```sh
+"$PY" "$DEMO" run --target red --servo --target-shift-mm 8 --live --video
+```
+
+此例在对准过程中沿工作台 Y 轴移动方块 8 毫米。视觉伺服每隔 80 毫秒仿真时间读取一帧模拟 RGB-D，以标定参数和顶面轮廓估计位置与朝向。方块有四重旋转对称，记录的偏航角以 90° 为周期，控制器按位置纠偏。连续丢失目标时停止对准，夹爪保持张开。
+
+`result.json` 的 `visual_servo` 字段记录对准结果和横向误差，`servo_trace.json` 保存每帧位姿和耗时，`servo_wrist.png` 保存最后一帧腕部画面。这条流程使用仿真深度和已知方块尺寸。仿真时钟的采样间隔可复现，实际耗时取决于机器性能。
+
 ## 查看结果
 
 每次运行在项目的 `runs/<id>/` 保存相机截图、场景和请求。完成后保存指标 `result.json`、最终截图 `result.png`、轨迹 `trajectory.npz` 和可选视频 `replay.mp4`。

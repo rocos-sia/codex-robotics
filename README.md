@@ -1,6 +1,6 @@
 # Codex Robotics
 
-内部测试版 v1.1
+内部测试版 v1.2
 
 在 Codex 中运行 SO-101 机械臂仿真，观察实时 3D 动作，检查抓取接触和方块落点。插件由 Google DeepMind Robotics 适配而来，提供可重复运行的 MuJoCo 示例。
 

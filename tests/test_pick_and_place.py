@@ -49,6 +49,24 @@ class PickAndPlaceTest(unittest.TestCase):
         self.assertEqual(output["status"], "success")
         self.assertEqual(json.loads((run_dir / "request.json").read_text())["barrier_y_m"], .0125)
 
+    def test_wrist_servo_tracks_displaced_target(self):
+        run_dir = Path(self.run_demo("capture").stdout.strip())
+        self.run_demo("answer", run_dir, "--target", "red")
+        result = json.loads(self.run_demo("execute", run_dir, "--servo",
+                                          "--target-shift-mm", "8").stdout)
+        self.assertTrue(result["inside_bin"])
+        self.assertEqual(result["unexpected_contacts"], [])
+        tracking = result["visual_servo"]
+        self.assertEqual(tracking["status"], "converged")
+        self.assertLess(tracking["final_xy_error_m"], .0013)
+        samples = json.loads((run_dir / "servo_trace.json").read_text())
+        self.assertGreater(len(samples), 10)
+        first = samples[0]["target_pose"]["center_xyz_m"][1]
+        last = samples[-1]["target_pose"]["center_xyz_m"][1]
+        self.assertAlmostEqual(last - first, .008, delta=.002)
+        self.assertAlmostEqual(samples[1]["time_s"] - samples[0]["time_s"], .08)
+        self.assertTrue((run_dir / "servo_wrist.png").is_file())
+
     def test_reject_modified_observation(self):
         run_dir = Path(self.run_demo("capture").stdout.strip())
         self.run_demo("answer", run_dir, "--target", "red")
